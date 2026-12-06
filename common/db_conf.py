@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import Date, ForeignKey, String, Text, create_engine, event, select
+from sqlalchemy import Date, ForeignKey, String, Text, cast, create_engine, delete, event, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
@@ -39,7 +39,7 @@ class User(Base):
 
     # id используется для связей внутри БД, а уникальный tlg_id хранит ID из Telegram.
     id: Mapped[int] = mapped_column(primary_key=True)
-    tlg_id: Mapped[str] = mapped_column(String, unique=True)
+    tlg_id: Mapped[int] = mapped_column(unique=True)
     # У пользователя может не быть имени в формате @username.
     username: Mapped[str | None]
     # relationship создаёт свойство Python. Отдельный столбец для списка в users не нужен.
@@ -68,19 +68,18 @@ class SpecialDay(Base):
     user: Mapped[User] = relationship(back_populates="special_days")
 
 
-# Функция инициализации БД (сейчас создаёт таблицы users и special_days)
 def init_db() -> None:
     Base.metadata.create_all(engine)
 
 
 def save_special_day(telegram_id: int, username: str | None, day: date, event_text: str) -> None:
-    # Подготавливает запрос на вставку в таблицу users. В запрос попадут tlg_id="123456789" и username="kostya"
-    user_insert = insert(User).values(tlg_id=str(telegram_id), username=username)
+    # Подготавливает запрос на вставку в таблицу users. В запрос попадут tlg_id=123456789 и username="kostya"
+    user_insert = insert(User).values(tlg_id=telegram_id, username=username)
     # Дополняет запрос правилом для SQLite. Если вставить строку мешает уже существующая запись
     # с таким же уникальным значением, нужно обновить существующую запись.
     upsert_user = user_insert.on_conflict_do_update(
         # Указывает, по какому столбцу определять совпадение. В этом случае SQLite проверяет
-        # уникальный tlg_id. Если "123456789" уже есть в users, срабатывает обновление.
+        # уникальный tlg_id. Если 123456789 уже есть в users, срабатывает обновление.
         index_elements=[User.tlg_id],
         # Говорит, что именно обновить. Слева "username" — столбец существующей записи. Справа 
         # user_insert.excluded.username — имя из строки, которую мы пытались вставить, то есть "kostya"
@@ -105,12 +104,24 @@ def get_special_days(telegram_id: int) -> list[SpecialDay]:
     query = (
         select(SpecialDay)
         .join(User, SpecialDay.user_id == User.id)
-        .where(User.tlg_id == str(telegram_id))
-        # Сначала SQLite сортирует заметки по дате. Если у нескольких заметок дата одинаковая,
-        # он сортирует их по id внутри этой даты. По умолчанию оба поля сортируются по возрастанию.
-        .order_by(SpecialDay.day, SpecialDay.id)
+        .where(User.tlg_id == telegram_id)
+        # Сортировка по id
+        .order_by(SpecialDay.id)
     )
     with Session(engine) as session:
         # Собирает эти объекты в обычный список Python. Если заметок нет, получится [].
         result = session.scalars(query).all()
         return result
+
+
+def delete_special_day(telegram_id: int, note_id: str) -> bool:
+    # Удаляем запись, только если совпали и ID заметки, и её владелец.
+    owner_id = select(User.id).where(User.tlg_id == telegram_id).scalar_subquery()
+    query = (
+        delete(SpecialDay)
+        .where(cast(SpecialDay.id, String) == note_id, SpecialDay.user_id == owner_id)
+        .returning(SpecialDay.id)
+    )
+    with Session(engine) as session:
+        with session.begin():
+            return session.execute(query).scalar_one_or_none() is not None

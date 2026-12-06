@@ -4,13 +4,13 @@ import re
 from datetime import datetime
 
 from aiogram import Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 from sqlalchemy.exc import SQLAlchemyError
 
-from common import get_special_days, save_special_day
+from common import delete_special_day, get_special_days, save_special_day
 
 
 logger = logging.getLogger(__name__)
@@ -27,9 +27,10 @@ class AddSpecialDay(StatesGroup):
 @router.message(CommandStart())
 async def start(message: Message) -> None:
     await message.answer(
-        "Чтобы добавить заметку на дату, отправьте /add. "
-        "Чтобы посмотреть свои заметки, отправьте /list. "
-        "Для отмены ввода используйте /cancel."
+        "Чтобы добавить заметку на дату, отправьте /add.\n"
+        "Чтобы посмотреть свои заметки, отправьте /list.\n"
+        "Чтобы удалить заметку, отправьте /delete ID.\n"
+        "Для отмены ввода используйте /cancel.\n"
     )
 
 
@@ -58,8 +59,6 @@ async def cancel(message: Message, state: FSMContext) -> None:
 @router.message(Command("list"))
 async def list_special_days(message: Message) -> None:
     user = message.from_user
-    if user is None or message.sender_chat is not None:
-        return
 
     try:
         notes = await asyncio.to_thread(get_special_days, user.id)
@@ -75,7 +74,7 @@ async def list_special_days(message: Message) -> None:
     lines = ["Ваши заметки:"]
     for note in notes:
         formatted_day = note.day.strftime("%d.%m.%Y")
-        lines.append(f"{formatted_day} — {note.event}")
+        lines.append(f"ID {note.id} - {formatted_day} - {note.event}")
 
     # Длинный список отправляем частями, чтобы уложиться в лимит Telegram.
     reply = "\n\n".join(lines)
@@ -85,6 +84,25 @@ async def list_special_days(message: Message) -> None:
         # Например, если пользователь написал <важно> или _текст_, эти символы останутся
         # частью заметки, даже если у бота позже включат HTML или Markdown по умолчанию.
         await message.answer(reply[offset:offset + chunk_size], parse_mode=None)
+
+
+@router.message(Command("delete"))
+async def delete_note(message: Message, command: CommandObject) -> None:
+    user = message.from_user
+
+    # Берёт текст после /delete и убирает пробелы по краям
+    note_id = (command.args or "").strip()
+    try:
+        deleted = await asyncio.to_thread(delete_special_day, user.id, note_id)
+    except SQLAlchemyError:
+        logger.exception("Ошибка удаления заметки")
+        await message.answer("Не удалось удалить заметку. Попробуйте ещё раз.")
+        return
+
+    if deleted:
+        await message.answer(f"Заметка с ID {note_id} удалена.")
+    else:
+        await message.answer("Заметка с таким ID не найдена среди ваших заметок.")
 
 
 @router.message(AddSpecialDay.waiting_for_date)
