@@ -1,42 +1,98 @@
-from sqlalchemy import create_engine # Для создания движка
+from datetime import date
 
-from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy import String, Text, Integer
-from sqlalchemy.orm import Mapped
-from sqlalchemy.orm import mapped_column
+from sqlalchemy import Date, ForeignKey, String, Text, create_engine, event
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
-from typing import Optional
 
-# Создать движок
-engine = create_engine("sqlite://")
+# Движок БД под SQLite
+engine = create_engine("sqlite:///database.db")
 
+
+# SQLAlchemy вызывает эту функцию при открытии каждого нового соединения с БД.
+@event.listens_for(engine, "connect")
+# SQLAlchemy передаёт два аргумента, но connection_record здесь не используется.
+def enable_foreign_keys(dbapi_connection, connection_record):
+    with dbapi_connection:
+        # Включаем проверку внешних ключей для этого соединения и закрываем курсор.
+        # Это нужно для SQLite, если переходить на PostgreSQL, то там проверка
+        # внешних ключей срабатывает автоматически.
+        dbapi_connection.execute("PRAGMA foreign_keys=ON").close()
+
+
+# DeclarativeBase создаёт для Base реестр моделей и общую схему таблиц.
+# User и SpecialDay наследуются от Base, чтобы их таблицы попали в Base.metadata.
 class Base(DeclarativeBase):
     pass
 
 
-# Описание таблицы users, которая хранит информацию о зарегистрированных пользователях.
-# У каждого пользователя может быть много особенных дней.
-class Users(Base):
+# Связь между таблицами хранится в одном столбце, special_days.user_id.
+# Внешний ключ ставим на стороне «много», потому что каждая заметка
+# хранит ID одного владельца. Несколько заметок могут иметь один и тот же user_id.
+#
+# Например, в users есть пользователь с id=7. В special_days у заметок
+# с id=10 и id=11 указан user_id=7. Обе заметки принадлежат этому пользователю.
+# По ForeignKey("users.id") SQLAlchemy выводит условие для обеих сторон:
+# users.id = special_days.user_id.
+class User(Base):
     __tablename__ = "users"
 
+    # id используется для связей внутри БД, а уникальный tlg_id хранит ID из Telegram.
     id: Mapped[int] = mapped_column(primary_key=True)
-    tlg_id: Mapped[str] = mapped_column(String)
-    username: Mapped[Optional[str]]
+    tlg_id: Mapped[str] = mapped_column(String, unique=True)
+    # У пользователя может не быть имени в формате @username.
+    username: Mapped[str | None]
+    # relationship создаёт свойство Python. Отдельный столбец для списка в users не нужен.
+    # При обращении к user.special_days SQLAlchemy берёт user.id (например, 7)
+    # и получает список всех объектов SpecialDay с user_id=7 (заметки 10 и 11).
+    # Mapped[list["SpecialDay"]] указывает тип списка. Имя класса в кавычках,
+    # потому что SpecialDay объявлен ниже.
+    # back_populates="user" указывает на парное свойство SpecialDay.user.
+    special_days: Mapped[list["SpecialDay"]] = relationship(back_populates="user")
 
-    def __repr__(self) -> str:
-        return f"User(id={self.id!r}, tlg_id={self.tlg_id!r}, username={self.username!r})"
 
-
-# Описание таблицы special_days, которая хранит информацию об особенных днях.
-# Один особенный день может быть назначен только одному пользователю.
-# Например у 2-х пользователей в один и тот же день разные события.
-class Users(Base):
+# Таблица заметок. Каждая запись хранит дату и текст события одного пользователя.
+class SpecialDay(Base):
     __tablename__ = "special_days"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(Integer)
-    day: Mapped[str] = mapped_column(String)
+    # Здесь хранится внутренний ID владельца из users.id.
+    # Владелец обязателен. Индекс помогает искать заметки по user_id.
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    day: Mapped[date] = mapped_column(Date)
     event: Mapped[str] = mapped_column(Text)
+    # При обращении к note.user SQLAlchemy берёт note.user_id (например, 7)
+    # и получает один объект User с id=7.
+    # back_populates="special_days" указывает на парное свойство User.special_days.
+    # Оба свойства используют один внешний ключ, объявленный в user_id выше.
+    user: Mapped[User] = relationship(back_populates="special_days")
 
-    def __repr__(self) -> str:
-        return f"User(id={self.id!r}, user_id={self.user_id!r}, day={self.day!r}, event={self.event!r})"
+
+# Функция инициализации БД (сейчас создаёт таблицы users и special_days)
+def init_db() -> None:
+    Base.metadata.create_all(engine)
+
+
+def save_special_day(telegram_id: int, username: str | None, day: date, event_text: str) -> None:
+    # Подготавливает запрос на вставку в таблицу users. В запрос попадут tlg_id="123456789" и username="kostya"
+    user_insert = insert(User).values(tlg_id=str(telegram_id), username=username)
+    # Дополняет запрос правилом для SQLite. Если вставить строку мешает уже существующая запись
+    # с таким же уникальным значением, нужно обновить существующую запись.
+    upsert_user = user_insert.on_conflict_do_update(
+        # Указывает, по какому столбцу определять совпадение. В этом случае SQLite проверяет
+        # уникальный tlg_id. Если "123456789" уже есть в users, срабатывает обновление.
+        index_elements=[User.tlg_id],
+        # Говорит, что именно обновить. Слева "username" — столбец существующей записи. Справа 
+        # user_insert.excluded.username — имя из строки, которую мы пытались вставить, то есть "kostya"
+        # Это как SQL-запрос: ON CONFLICT (tlg_id) DO UPDATE SET username = excluded.username
+        set_={"username": user_insert.excluded.username},
+    # .returning(User.id) просит SQLite вернуть внутренний ID пользователя после вставки
+    # или обновления. Он нужен, чтобы записать владельца заметки в special_days.user_id
+    ).returning(User.id)
+
+    with Session(engine) as session, session.begin():
+        # .scalar_one() возвращает первую строку первого столбца. Если столбцов несколько, то вернёт то, что в 1.
+        # Если строк несколько, то вернёт ошибку (для множества строк нужно использовать .all())
+        user_id = session.execute(upsert_user).scalar_one() # Возвращает User.id благодаря .returning(User.id)
+        # Добавить заметку
+        session.add(SpecialDay(user_id=user_id, day=day, event=event_text))
