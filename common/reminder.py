@@ -12,7 +12,8 @@ from common.db_conf import get_notes_for_reminders
 
 logger = logging.getLogger(__name__)
 TIMEZONE = ZoneInfo("Asia/Omsk")
-REMINDER_TIME = time(9, 0)
+REMINDER_START = time(9, 0)
+REMINDER_END = time(10, 0)
 # Обычно повторяем проверку через 60 секунд.
 CHECK_INTERVAL = 60
 # Ключ — сколько дней осталось до события, значение — подпись в сообщении.
@@ -26,11 +27,12 @@ REMINDER_LABELS = {
 # отправляет сообщения и возвращает число секунд до следующей проверки.
 # bot - нужен для отправки сообщений
 # now - время, которое передал run_reminder()
-# sent_today — уже отправленные сообщения, которые цикл хранит между проверками
+# sent_today — набор отметок об отправке из run_reminder().
+# Параметр указывает на тот же набор, который передал run_reminder().
 async def send_event_notification(bot: Bot, now: datetime, sent_today: set[tuple[int, int, date, str]]) -> int:
     local_now = now.astimezone(TIMEZONE)
-    # До 09:00 по Омску ждём следующей проверки.
-    if local_now.time() < REMINDER_TIME:
+    # Проверяем заметки с 09:00 включительно до 10:00 по Омску.
+    if not REMINDER_START <= local_now.time() < REMINDER_END:
         return CHECK_INTERVAL
 
     # .date() берёт только календарную дату.
@@ -90,6 +92,8 @@ async def send_event_notification(bot: Bot, now: datetime, sent_today: set[tuple
             continue
 
         # Отмечаем отправку только после успешного ответа Telegram.
+        # add() меняет содержимое общего набора. Присваивание sent_today = {...}
+        # создало бы новый набор только для локального имени внутри этой функции.
         sent_today.add(reminder)
 
     return CHECK_INTERVAL
@@ -98,7 +102,8 @@ async def send_event_notification(bot: Bot, now: datetime, sent_today: set[tuple
 # Функция run_reminder запускает сам reminder для отправки сообщений пользователям.
 # bot нужен для отправки сообщений. stopped — сигнал, который main.py выставляет при выключении бота
 async def run_reminder(bot: Bot, stopped: asyncio.Event) -> None:
-    # sent_today - пустой набор. После успешной отправки send_event_notification() добавляет туда 
+    # Создаём sent_today один раз перед циклом. На каждой проверке передаём этот же набор.
+    # После успешной отправки send_event_notification() добавляет туда
     # отметку в виде кортежа (ID заметки, Telegram ID владельца, дата события, текст заметки).
     sent_today: set[tuple[int, int, date, str]] = set()
     # current_day хранит дату, к которой относятся эти отметки.
@@ -117,9 +122,9 @@ async def run_reminder(bot: Bot, stopped: asyncio.Event) -> None:
             sent_today.clear()
 
         try:
-            # await send_event_notification(...) ждёт окончания одной проверки. Функция получает тот же sent_today, 
-            # поэтому добавленные ею отметки будут доступны на следующем проходе. Она возвращает delay - сколько
-            # секунд ждать до следующей проверки. Обычно это 60 секунд
+            # await ждёт окончания проверки. Отметки уже добавлены в общий набор,
+            # поэтому их видно на следующем проходе. Функция возвращает только delay,
+            # то есть число секунд до следующей проверки, обычно 60.
             delay = await send_event_notification(bot, now, sent_today)
         except SQLAlchemyError:
             # Если ошибка, 
