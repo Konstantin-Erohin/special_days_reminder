@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import re
-from datetime import datetime
+from datetime import date
 
 from aiogram import Router
 from aiogram.filters import Command, CommandObject, CommandStart
@@ -40,7 +40,7 @@ async def add(message: Message, state: FSMContext) -> None:
     # Повторная команда /add сбрасывает предыдущий ввод и начинает диалог заново.
     await state.clear()
     await state.set_state(AddSpecialDay.waiting_for_date)
-    await message.answer("Укажите дату в формате ДД.ММ.ГГГГ, например 03.11.2026.")
+    await message.answer("Укажите день и месяц в формате ДД.ММ, например 03.11.")
 
 
 # Отмена создания заметки
@@ -73,7 +73,7 @@ async def list_special_days(message: Message) -> None:
 
     lines = ["Ваши заметки:"]
     for note in notes:
-        formatted_day = note.day.strftime("%d.%m.%Y")
+        formatted_day = note.day.strftime("%d.%m")
         lines.append(f"ID {note.id} - {formatted_day} - {note.event}")
 
     # Длинный список отправляем частями, чтобы уложиться в лимит Telegram.
@@ -108,16 +108,20 @@ async def delete_note(message: Message, command: CommandObject) -> None:
 @router.message(AddSpecialDay.waiting_for_date)
 async def receive_date(message: Message, state: FSMContext) -> None:
     value = (message.text or "").strip()
-    # Сначала проверяем, что день и месяц записаны двумя цифрами, а год — четырьмя.
-    if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", value):
-        await message.answer("Введите дату в формате ДД.ММ.ГГГГ, например 03.11.2026.")
+    # Сначала проверяем, что день и месяц записаны двумя цифрами.
+    if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}", value):
+        await message.answer("Введите дату в формате ДД.ММ, например 03.11.")
         return
 
-    # Затем проверяем, существует ли дата в календаре, включая високосные годы.
+    # Столбец DATE требует год. Берём високосный 2000-й, чтобы хранить и 29 февраля.
+    # При отправке напоминаний год из БД игнорируется. Парсит дату из сообщения пользователя.
+    parts = value.split(".")
+    day_number = int(parts[0])
+    month = int(parts[1])
     try:
-        day = datetime.strptime(value, "%d.%m.%Y").date()
+        day = date(2000, month, day_number)
     except ValueError:
-        await message.answer("Такой даты нет. Введите существующую дату в формате ДД.ММ.ГГГГ.")
+        await message.answer("Такой даты нет. Введите существующую дату в формате ДД.ММ.")
         return
 
     # Сохраняем дату в состоянии, чтобы использовать её после получения текста.
@@ -149,5 +153,5 @@ async def receive_event(message: Message, state: FSMContext) -> None:
 
     # Очищаем состояние после успешной записи в БД.
     await state.clear()
-    formatted_day = day.strftime("%d.%m.%Y")
+    formatted_day = day.strftime("%d.%m")
     await message.answer(f"Заметка на {formatted_day} сохранена.")

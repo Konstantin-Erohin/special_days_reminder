@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import Date, ForeignKey, String, Text, cast, create_engine, delete, event, select
+from sqlalchemy import Date, ForeignKey, String, Text, cast, create_engine, delete, event, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
@@ -70,6 +70,28 @@ class SpecialDay(Base):
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+
+
+def get_notes_for_reminders(days: list[str]) -> list[tuple[SpecialDay, int]]:
+    # Сравниваем даты в формате ДД.ММ. Например, 2000-01-03 из БД даёт "03.01".
+    query = (
+        # Берём заметку и Telegram ID её владельца для отправки в личный чат.
+        select(SpecialDay, User.tlg_id)
+        .join(User, SpecialDay.user_id == User.id)
+        .where(func.strftime("%d.%m", SpecialDay.day).in_(days))
+        .order_by(SpecialDay.id)
+    )
+    with Session(engine) as session:
+        # Выполняем запрос. Каждая строка содержит объект SpecialDay и Telegram ID владельца.
+        rows = session.execute(query)
+        notes = []
+
+        # Распаковываем строку и добавляем пару в список.
+        for note, telegram_id in rows:
+            notes.append((note, telegram_id))
+
+        # Если строк нет, вернём [].
+        return notes
 
 
 def save_special_day(telegram_id: int, username: str | None, day: date, event_text: str) -> None:
