@@ -27,10 +27,10 @@ class AddSpecialDay(StatesGroup):
 @router.message(CommandStart())
 async def start(message: Message) -> None:
     await message.answer(
-        "Чтобы добавить заметку на дату, отправьте /add.\n"
-        "Чтобы посмотреть свои заметки, отправьте /list.\n"
-        "Чтобы удалить заметку, отправьте /delete ID.\n"
-        "Для отмены ввода используйте /cancel.\n"
+        "Чтобы добавить заметку на дату, отправьте /add\n"
+        "Чтобы посмотреть свои заметки, отправьте /list\n"
+        "Чтобы удалить заметку, отправьте /delete ID\n"
+        "Для отмены ввода используйте /cancel\n"
     )
 
 
@@ -40,19 +40,19 @@ async def add(message: Message, state: FSMContext) -> None:
     # Повторная команда /add сбрасывает предыдущий ввод и начинает диалог заново.
     await state.clear()
     await state.set_state(AddSpecialDay.waiting_for_date)
-    await message.answer("Укажите день и месяц в формате ДД.ММ, например 03.11.")
+    await message.answer("Укажите день и месяц в формате ДД.ММ, например 03.11:")
 
 
 # Отмена создания заметки
 @router.message(Command("cancel"))
 async def cancel(message: Message, state: FSMContext) -> None:
     if await state.get_state() is None:
-        await message.answer("Сейчас вы не добавляете заметку. Чтобы начать, отправьте /add.")
+        await message.answer("Сейчас вы не добавляете заметку. Чтобы начать, отправьте /add")
         return
 
     # При отмене удаляем состояние и дату, если пользователь уже её ввёл.
     await state.clear()
-    await message.answer("Добавление заметки отменено.")
+    await message.answer("Добавление заметки отменено")
 
 
 # Просмотр созданных заметок
@@ -64,11 +64,11 @@ async def list_special_days(message: Message) -> None:
         notes = await asyncio.to_thread(get_special_days, user.id)
     except SQLAlchemyError:
         logger.exception("Ошибка загрузки заметок")
-        await message.answer("Не удалось загрузить заметки. Попробуйте /list ещё раз.")
+        await message.answer("Не удалось загрузить заметки. Попробуйте /list ещё раз")
         return
 
     if not notes:
-        await message.answer("У вас пока нет заметок. Чтобы добавить заметку, отправьте /add.")
+        await message.answer("У вас пока нет заметок. Чтобы добавить заметку, отправьте /add")
         return
 
     lines = ["Ваши заметки:"]
@@ -96,13 +96,13 @@ async def delete_note(message: Message, command: CommandObject) -> None:
         deleted = await asyncio.to_thread(delete_special_day, user.id, note_id)
     except SQLAlchemyError:
         logger.exception("Ошибка удаления заметки")
-        await message.answer("Не удалось удалить заметку. Попробуйте ещё раз.")
+        await message.answer("Не удалось удалить заметку. Попробуйте ещё раз")
         return
 
     if deleted:
-        await message.answer(f"Заметка с ID {note_id} удалена.")
+        await message.answer(f"Заметка с ID {note_id} удалена")
     else:
-        await message.answer("Заметка с таким ID не найдена среди ваших заметок.")
+        await message.answer("Заметка с таким ID не найдена среди ваших заметок")
 
 
 @router.message(AddSpecialDay.waiting_for_date)
@@ -110,7 +110,7 @@ async def receive_date(message: Message, state: FSMContext) -> None:
     value = (message.text or "").strip()
     # Сначала проверяем, что день и месяц записаны двумя цифрами.
     if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}", value):
-        await message.answer("Введите дату в формате ДД.ММ, например 03.11.")
+        await message.answer("Введите дату в формате ДД.ММ, например 03.11:")
         return
 
     # Столбец DATE требует год. Берём високосный 2000-й, чтобы хранить и 29 февраля.
@@ -121,13 +121,13 @@ async def receive_date(message: Message, state: FSMContext) -> None:
     try:
         day = date(2000, month, day_number)
     except ValueError:
-        await message.answer("Такой даты нет. Введите существующую дату в формате ДД.ММ.")
+        await message.answer("Такой даты нет. Введите существующую дату в формате ДД.ММ:")
         return
 
     # Сохраняем дату в состоянии, чтобы использовать её после получения текста.
     await state.update_data(day=day)
     await state.set_state(AddSpecialDay.waiting_for_event)
-    await message.answer("Введите текст события.")
+    await message.answer("Введите текст события:")
 
 
 @router.message(AddSpecialDay.waiting_for_event)
@@ -135,7 +135,7 @@ async def receive_event(message: Message, state: FSMContext) -> None:
     event_text = (message.text or "").strip()
     # Пустые сообщения и команды не должны становиться текстом заметки.
     if not event_text or event_text.startswith("/"):
-        await message.answer("Введите текст события или отправьте /cancel для отмены.")
+        await message.answer("Введите текст события или отправьте /cancel для отмены")
         return
 
     # Вытащить дату события, которая сохраняется на этапе AddSpecialDay.waiting_for_date
@@ -148,10 +148,10 @@ async def receive_event(message: Message, state: FSMContext) -> None:
     except SQLAlchemyError:
         logger.exception("Ошибка сохранения заметки")
         # Сохраняем состояние и дату, чтобы пользователь мог повторить отправку текста.
-        await message.answer("Не удалось сохранить заметку. Отправьте текст ещё раз.")
+        await message.answer("Не удалось сохранить заметку. Отправьте текст ещё раз:")
         return
 
     # Очищаем состояние после успешной записи в БД.
     await state.clear()
     formatted_day = day.strftime("%d.%m")
-    await message.answer(f"Заметка на {formatted_day} сохранена.")
+    await message.answer(f"Заметка на {formatted_day} сохранена")
