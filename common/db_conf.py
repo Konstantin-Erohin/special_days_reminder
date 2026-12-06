@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import Date, ForeignKey, String, Text, create_engine, event
+from sqlalchemy import Date, ForeignKey, String, Text, create_engine, event, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
@@ -90,9 +90,27 @@ def save_special_day(telegram_id: int, username: str | None, day: date, event_te
     # или обновления. Он нужен, чтобы записать владельца заметки в special_days.user_id
     ).returning(User.id)
 
-    with Session(engine) as session, session.begin():
-        # .scalar_one() возвращает первую строку первого столбца. Если столбцов несколько, то вернёт то, что в 1.
-        # Если строк несколько, то вернёт ошибку (для множества строк нужно использовать .all())
-        user_id = session.execute(upsert_user).scalar_one() # Возвращает User.id благодаря .returning(User.id)
-        # Добавить заметку
-        session.add(SpecialDay(user_id=user_id, day=day, event=event_text))
+    with Session(engine) as session:
+        # session.begin() здесь указан, чтобы вручную не делать commit или rollback при ошибке.
+        with session.begin():
+            # .scalar_one() возвращает первую строку первого столбца. Если столбцов несколько, то вернёт то, что в 1.
+            # Если строк несколько, то вернёт ошибку (для множества строк нужно использовать .all())
+            user_id = session.execute(upsert_user).scalar_one() # Возвращает User.id благодаря .returning(User.id)
+            # Добавить заметку
+            session.add(SpecialDay(user_id=user_id, day=day, event=event_text))
+
+
+def get_special_days(telegram_id: int) -> list[SpecialDay]:
+    # Связываем заметки с владельцем по user_id и ищем его по ID из Telegram.
+    query = (
+        select(SpecialDay)
+        .join(User, SpecialDay.user_id == User.id)
+        .where(User.tlg_id == str(telegram_id))
+        # Сначала SQLite сортирует заметки по дате. Если у нескольких заметок дата одинаковая,
+        # он сортирует их по id внутри этой даты. По умолчанию оба поля сортируются по возрастанию.
+        .order_by(SpecialDay.day, SpecialDay.id)
+    )
+    with Session(engine) as session:
+        # Собирает эти объекты в обычный список Python. Если заметок нет, получится [].
+        result = session.scalars(query).all()
+        return result

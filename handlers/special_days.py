@@ -10,7 +10,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 from sqlalchemy.exc import SQLAlchemyError
 
-from common import save_special_day
+from common import get_special_days, save_special_day
 
 
 logger = logging.getLogger(__name__)
@@ -28,10 +28,12 @@ class AddSpecialDay(StatesGroup):
 async def start(message: Message) -> None:
     await message.answer(
         "Чтобы добавить заметку на дату, отправьте /add. "
+        "Чтобы посмотреть свои заметки, отправьте /list. "
         "Для отмены ввода используйте /cancel."
     )
 
 
+# Добавление заметки
 @router.message(Command("add"))
 async def add(message: Message, state: FSMContext) -> None:
     # Повторная команда /add сбрасывает предыдущий ввод и начинает диалог заново.
@@ -40,6 +42,7 @@ async def add(message: Message, state: FSMContext) -> None:
     await message.answer("Укажите дату в формате ДД.ММ.ГГГГ, например 03.11.2026.")
 
 
+# Отмена создания заметки
 @router.message(Command("cancel"))
 async def cancel(message: Message, state: FSMContext) -> None:
     if await state.get_state() is None:
@@ -49,6 +52,39 @@ async def cancel(message: Message, state: FSMContext) -> None:
     # При отмене удаляем состояние и дату, если пользователь уже её ввёл.
     await state.clear()
     await message.answer("Добавление заметки отменено.")
+
+
+# Просмотр созданных заметок
+@router.message(Command("list"))
+async def list_special_days(message: Message) -> None:
+    user = message.from_user
+    if user is None or message.sender_chat is not None:
+        return
+
+    try:
+        notes = await asyncio.to_thread(get_special_days, user.id)
+    except SQLAlchemyError:
+        logger.exception("Ошибка загрузки заметок")
+        await message.answer("Не удалось загрузить заметки. Попробуйте /list ещё раз.")
+        return
+
+    if not notes:
+        await message.answer("У вас пока нет заметок. Чтобы добавить заметку, отправьте /add.")
+        return
+
+    lines = ["Ваши заметки:"]
+    for note in notes:
+        formatted_day = note.day.strftime("%d.%m.%Y")
+        lines.append(f"{formatted_day} — {note.event}")
+
+    # Длинный список отправляем частями, чтобы уложиться в лимит Telegram.
+    reply = "\n\n".join(lines)
+    chunk_size = 2000
+    for offset in range(0, len(reply), chunk_size):
+        # parse_mode=None говорит Telegram показать текст заметки как есть. 
+        # Например, если пользователь написал <важно> или _текст_, эти символы останутся
+        # частью заметки, даже если у бота позже включат HTML или Markdown по умолчанию.
+        await message.answer(reply[offset:offset + chunk_size], parse_mode=None)
 
 
 @router.message(AddSpecialDay.waiting_for_date)
